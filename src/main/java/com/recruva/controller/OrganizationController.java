@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.recruva.service.ApplicationService;
@@ -106,8 +107,12 @@ public class OrganizationController {
     }
 
     @GetMapping ("/{organizationId}/candidates")
-    public ResponseEntity<CandidateListResponse> getCandidatesByOrganizationId(@PathVariable UUID organizationId){
-        CandidateListResponse response = candidateService.getCandidatesByOrganizationId(organizationId);
+    public ResponseEntity<CandidateListResponse> getCandidatesByOrganizationId(@PathVariable UUID organizationId,
+                @RequestParam(defaultValue = "0") int page,
+        @RequestParam(defaultValue = "10") int size,
+        @RequestParam(required = false) String search
+    ){
+        CandidateListResponse response = candidateService.getCandidatesByOrganizationId(organizationId, page, size, search);
         return ResponseEntity.ok(response);
     }
 

@@ -5,6 +5,9 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 
 import com.recruva.db.entities.Candidate;
@@ -23,22 +26,23 @@ import com.recruva.web.response.CandidateResponse;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 
-@Service 
-@RequiredArgsConstructor 
-@Transactional 
+@Service
+@RequiredArgsConstructor
+@Transactional
 public class CandidateService {
-    
+
     private final SecurityService securityService;
     private final AuthorizationService authorizationService;
     private final CandidateRepository candidateRepository;
     private final OrganizationCandidateRepository organizationCandidateRepository;
 
-    public CandidateResponse createCandidate(UUID organizationId, CandidateRequest request){
+    public CandidateResponse createCandidate(UUID organizationId, CandidateRequest request) {
 
         // Get membership of the current user in the organization
         var membership = securityService.getCurrentUserMembership(organizationId);
 
-        // Check permissions for the current user to create a candidate in the organization
+        // Check permissions for the current user to create a candidate in the
+        // organization
         authorizationService.requirePermission(membership, Permission.MANAGE_CANDIDATES);
 
         // Create a new candidate entity and set its properties
@@ -57,8 +61,9 @@ public class CandidateService {
         });
 
         // Check candidate <-> organization relationship
-        var organizationCandidate = organizationCandidateRepository.findByCandidate_IdAndOrganization_Id(candidate.getId(), organizationId);
-        if(organizationCandidate.isEmpty()){
+        var organizationCandidate = organizationCandidateRepository
+                .findByCandidate_IdAndOrganization_Id(candidate.getId(), organizationId);
+        if (organizationCandidate.isEmpty()) {
             // If the relationship does not exist, create it
             var newOrganizationCandidate = new OrganizationCandidate();
             newOrganizationCandidate.setCandidate(candidate);
@@ -67,7 +72,8 @@ public class CandidateService {
             newOrganizationCandidate.setUpdatedAt(LocalDateTime.now());
             organizationCandidateRepository.save(newOrganizationCandidate);
         } else {
-            // If the relationship already exists, you can choose to throw an exception or handle it as needed
+            // If the relationship already exists, you can choose to throw an exception or
+            // handle it as needed
             throw new CandidateAlreadyExistsException("Candidate is already associated with the organization");
         }
 
@@ -76,34 +82,71 @@ public class CandidateService {
                 .candidateId(candidate.getId().toString())
                 .success(true)
                 .build();
-    
+
     }
 
-    public CandidateListResponse getCandidatesByOrganizationId(UUID organizationId) {
+    public CandidateListResponse getCandidatesByOrganizationId(
+            UUID organizationId,
+            int page,
+            int size,
+            String search) {
         // Get membership of the current user in the organization
         var membership = securityService.getCurrentUserMembership(organizationId);
 
-        // Check permissions for the current user to view candidates in the organization
-        authorizationService.requirePermission(membership, Permission.VIEW_CANDIDATES);
+        // Check permissions
+        authorizationService.requirePermission(
+                membership,
+                Permission.VIEW_CANDIDATES);
 
-        // Fetch candidates associated with the organization
-        List<Candidate> candidates = organizationCandidateRepository.findByOrganizationId(organizationId)
-                .stream().map(OrganizationCandidate::getCandidate).toList();
+        // Normalize search input
+        String normalizedSearch = (search == null) ? "" : search.trim();
 
-        List<CandidateListItemResponse> candidateResponses = candidates.stream().map( candidate -> CandidateListItemResponse.builder()
-                .id(candidate.getId())
-                .firstName(candidate.getFirstName())
-                .lastName(candidate.getLastName())
-                .email(candidate.getEmail())
-                .phoneNumber(candidate.getPhoneNumber())
-                .createdAt(candidate.getCreatedAt())
-                .updatedAt(candidate.getUpdatedAt())
-                .build()).collect(Collectors.toList());
+        if (page < 0) {
+            throw new IllegalArgumentException("Page number cannot be negative");
+        }
+
+        if (size < 1 || size > 100) {
+            throw new IllegalArgumentException(
+                    "Page size must be between 1 and 100");
+        }
+
+        // Create pagination request
+        Pageable pageable = PageRequest.of(page, size);
+
+        // Fetch candidates using database pagination and search
+        Page<OrganizationCandidate> candidatePage = organizationCandidateRepository.searchByOrganizationId(
+                organizationId,
+                normalizedSearch,
+                pageable);
+
+        // Map candidates to response DTOs
+        List<CandidateListItemResponse> candidateResponses = candidatePage.getContent()
+                .stream()
+                .map(organizationCandidate -> {
+                    Candidate candidate = organizationCandidate.getCandidate();
+
+                    return CandidateListItemResponse.builder()
+                            .id(candidate.getId())
+                            .firstName(candidate.getFirstName())
+                            .lastName(candidate.getLastName())
+                            .email(candidate.getEmail())
+                            .phoneNumber(candidate.getPhoneNumber())
+                            .createdAt(candidate.getCreatedAt())
+                            .updatedAt(candidate.getUpdatedAt())
+                            .build();
+                })
+                .collect(Collectors.toList());
 
         return CandidateListResponse.builder()
                 .candidates(candidateResponses)
                 .message("Candidates retrieved successfully")
                 .success(true)
+                .currentPage(candidatePage.getNumber())
+                .pageSize(candidatePage.getSize())
+                .totalElements(candidatePage.getTotalElements())
+                .totalPages(candidatePage.getTotalPages())
+                .hasNext(candidatePage.hasNext())
+                .hasPrevious(candidatePage.hasPrevious())
                 .build();
     }
 
@@ -115,7 +158,8 @@ public class CandidateService {
         authorizationService.requirePermission(membership, Permission.VIEW_CANDIDATES);
 
         // Fetch candidate by ID
-        Candidate candidate = organizationCandidateRepository.findByCandidate_IdAndOrganization_Id(candidateId, organizationId)
+        Candidate candidate = organizationCandidateRepository
+                .findByCandidate_IdAndOrganization_Id(candidateId, organizationId)
                 .map(OrganizationCandidate::getCandidate)
                 .orElseThrow(() -> new CandidateNotFoundException("Candidate not found in the organization"));
 
@@ -134,11 +178,13 @@ public class CandidateService {
         // Get membership of the current user in the organization
         var membership = securityService.getCurrentUserMembership(organizationId);
 
-        // Check permissions for the current user to manage candidates in the organization
+        // Check permissions for the current user to manage candidates in the
+        // organization
         authorizationService.requirePermission(membership, Permission.MANAGE_CANDIDATES);
 
         // Fetch candidate by ID
-        Candidate candidate = organizationCandidateRepository.findByCandidate_IdAndOrganization_Id(candidateId, organizationId)
+        Candidate candidate = organizationCandidateRepository
+                .findByCandidate_IdAndOrganization_Id(candidateId, organizationId)
                 .map(OrganizationCandidate::getCandidate)
                 .orElseThrow(() -> new CandidateNotFoundException("Candidate not found in the organization"));
 
