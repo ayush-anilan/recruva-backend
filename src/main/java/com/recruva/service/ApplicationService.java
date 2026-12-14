@@ -5,6 +5,10 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
 import com.recruva.db.entities.Application;
@@ -23,6 +27,7 @@ import com.recruva.exception.JobNotAcceptingApplicationsException;
 import com.recruva.exception.JobNotFoundException;
 import com.recruva.web.request.ApplicationRequest;
 import com.recruva.web.request.ApplicationStatusUpdateRequest;
+import com.recruva.web.response.AllowedApplicationStatusesResponse;
 import com.recruva.web.response.ApplicationListItemResponse;
 import com.recruva.web.response.ApplicationListResponse;
 import com.recruva.web.response.ApplicationResponse;
@@ -107,43 +112,91 @@ public class ApplicationService {
                 .build();
     }
 
-    public ApplicationListResponse getApplicationsByJobOrganizationId(UUID organizationId) {
-        // Get membership of the current user in the organization
-        var membership = securityService.getCurrentUserMembership(organizationId);
+public ApplicationListResponse getApplicationsByJobOrganizationId(
+        UUID organizationId,
+        int page,
+        int size,
+        String search,
+        ApplicationStatus status,
+        UUID jobId) {
 
-        // Check permissions for the current user to view applications in the
-        // organization
-        authorizationService.requirePermission(membership, Permission.VIEW_APPLICATIONS);
+    var membership = securityService.getCurrentUserMembership(organizationId);
 
-        List<Application> applications = applicationRepository.findByJob_OrganizationId(organizationId);
+    authorizationService.requirePermission(
+            membership, Permission.VIEW_APPLICATIONS);
 
-        List<ApplicationListItemResponse> applicationResponses = applications.stream()
-                .map(application -> {
-
-                    var candidate = application.getOrganizationCandidate().getCandidate();
-
-                    var job = application.getJob();
-
-                    return ApplicationListItemResponse.builder()
-                            .applicationId(application.getId())
-                            .candidateId(candidate.getId())
-                            .candidateName(candidate.getFirstName() + " " + candidate.getLastName())
-                            .candidateEmail(candidate.getEmail())
-                            .jobId(job.getId())
-                            .jobTitle(job.getTitle())
-                            .status(application.getStatus())
-                            .appliedAt(application.getAppliedAt())
-                            .createdAt(application.getCreatedAt())
-                            .updatedAt(application.getUpdatedAt())
-                            .build();
-                }).collect(Collectors.toList());
-
-        return ApplicationListResponse.builder()
-                .applications(applicationResponses)
-                .message("Applications retrieved successfully")
-                .success(true)
-                .build();
+    // Validate pagination
+    if (page < 0) {
+        throw new IllegalArgumentException("Page cannot be negative");
     }
+
+    if (size < 1 || size > 100) {
+        throw new IllegalArgumentException(
+                "Page size must be between 1 and 100");
+    }
+
+    // Normalize search to avoid null parameter issues in PostgreSQL
+    String normalizedSearch = search == null
+            ? ""
+            : search.trim();
+
+    Pageable pageable = PageRequest.of(
+            page,
+            size,
+            Sort.by(
+                    Sort.Order.desc("appliedAt"),
+                    Sort.Order.desc("id")
+            )
+    );
+
+    Page<Application> applicationPage =
+            applicationRepository.searchApplications(
+                    organizationId,
+                    normalizedSearch,
+                    status,
+                    jobId,
+                    pageable
+            );
+
+    List<ApplicationListItemResponse> applicationResponses =
+            applicationPage.getContent().stream()
+                    .map(application -> {
+
+                        var candidate = application
+                                .getOrganizationCandidate()
+                                .getCandidate();
+
+                        var job = application.getJob();
+
+                        return ApplicationListItemResponse.builder()
+                                .applicationId(application.getId())
+                                .candidateId(candidate.getId())
+                                .candidateName(
+                                        candidate.getFirstName() + " "
+                                                + candidate.getLastName())
+                                .candidateEmail(candidate.getEmail())
+                                .jobId(job.getId())
+                                .jobTitle(job.getTitle())
+                                .status(application.getStatus())
+                                .appliedAt(application.getAppliedAt())
+                                .createdAt(application.getCreatedAt())
+                                .updatedAt(application.getUpdatedAt())
+                                .build();
+                    })
+                    .toList();
+
+    return ApplicationListResponse.builder()
+            .message("Applications retrieved successfully")
+            .applications(applicationResponses)
+            .success(true)
+            .currentPage(applicationPage.getNumber())
+            .pageSize(applicationPage.getSize())
+            .totalElements(applicationPage.getTotalElements())
+            .totalPages(applicationPage.getTotalPages())
+            .hasNext(applicationPage.hasNext())
+            .hasPrevious(applicationPage.hasPrevious())
+            .build();
+}
 
     public ApplicationListItemResponse getApplicationsByApplicationId(UUID organizationId, UUID applicationId) {
         // Get membership of the current user in the organization
@@ -242,6 +295,22 @@ public class ApplicationService {
         return ApplicationStatusHistoryResponse.builder()
                 .history(historyResponses)
                 .message("Application status history retrieved successfully")
+                .success(true)
+                .build();
+    }
+
+    public AllowedApplicationStatusesResponse getAllowedApplicationStatuses(UUID organizationId, UUID applicationId){
+        
+        // Get membership of the current user in the organization
+        var membership = securityService.getCurrentUserMembership(organizationId);
+
+        var application = applicationRepository.findByIdAndJob_OrganizationId(applicationId, organizationId)
+                .orElseThrow(() -> new ApplicationNotFoundException("Application not found in the organization"));
+
+        var allowedStatuses = authorizationService.getAllowedApplicationStatuses(membership, application);
+
+        return AllowedApplicationStatusesResponse.builder()
+                .allowedStatuses(allowedStatuses)
                 .success(true)
                 .build();
     }
